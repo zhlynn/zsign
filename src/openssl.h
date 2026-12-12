@@ -55,6 +55,7 @@ public:
 	string	m_strProvData;
 	string	m_strEntitleData;
 	string	m_strApplicationId;
+	string	m_strBundleId; // set by --prov_for: the one bundle this profile signs
 
 private:
 	void*	m_evpPKey;

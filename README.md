@@ -102,6 +102,7 @@ Usage: zsign [-options] [-k privkey.pem] [-m dev.prov] [-o output.ipa] file|fold
 Options:
   -k, --pkey              Path to private key or p12 file (PEM or DER format)
   -m, --prov              Path to provisioning profile (use multiple -m for extensions)
+      --prov_for          <bundle id>=<profile>: sign exactly this bundle with this profile (repeatable)
   -c, --cert              Path to certificate file (PEM or DER format)
   -a, --adhoc             Perform ad-hoc signature only
   -d, --debug             Generate debug output (.zsign_debug folder)
@@ -112,6 +113,7 @@ Options:
   -n, --bundle_name       New bundle display name
   -r, --bundle_version    New bundle version
   -e, --entitlements      New entitlements file
+      --entitlements_for  <bundle id>=<plist>: entitlements for a bundle given with --prov_for (repeatable)
   -I, --icon              New app icon to replace the primary icon (PNG format)
   -z, --zip_level         Compression level for output ipa (0-9)
   -l, --dylib             Dylib to inject (use multiple -l for multiple dylibs)
