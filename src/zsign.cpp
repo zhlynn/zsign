@@ -1,5 +1,6 @@
 #include "common.h"
 #include <list>
+#include <map>
 #include <set>
 #include "macho.h"
 #include "bundle.h"
@@ -21,6 +22,25 @@
 #define ZSIGN_STR_(x) #x
 #define ZSIGN_STR(x) ZSIGN_STR_(x)
 #define ZSIGN_VERSION_STR ZSIGN_STR(ZSIGN_VERSION)
+
+// Long-only options.
+enum {
+	OPT_PROV_FOR = 1000,
+	OPT_ENTITLEMENTS_FOR,
+};
+
+// Splits "<bundle id>=<path>". Bundle identifiers cannot contain '='.
+static bool ParseBundleMapping(const char* szArg, const char* szOption, map<string, string>& mapOut)
+{
+	string strArg = szArg;
+	size_t uPos = strArg.find('=');
+	if (string::npos == uPos || 0 == uPos || uPos + 1 == strArg.size()) {
+		ZLog::ErrorV(">>> %s expects <bundle id>=<file>, got: %s\n", szOption, szArg);
+		return false;
+	}
+	mapOut[strArg.substr(0, uPos)] = ZFile::GetFullPath(strArg.substr(uPos + 1).c_str());
+	return true;
+}
 
 const struct option options[] = {
 	{"debug", no_argument, NULL, 'd'},
@@ -55,6 +75,8 @@ const struct option options[] = {
 	{"rm_watch", no_argument, NULL, 'W'},
 	{"rm_uisd", no_argument, NULL, 'U'},
 	{"inject_extensions", no_argument, NULL, 'P'},
+	{"prov_for", required_argument, NULL, OPT_PROV_FOR},
+	{"entitlements_for", required_argument, NULL, OPT_ENTITLEMENTS_FOR},
 	{"help", no_argument, NULL, 'h'},
 	{}
 };
@@ -123,7 +145,8 @@ int usage()
 	ZLog::Print("Usage: zsign [-options] [-k privkey.pem] [-m dev.prov] [-o output.ipa] file|folder\n");
 	ZLog::Print("options:\n");
 	ZLog::Print("-k, --pkey\t\tPath to private key or p12 file. (PEM or DER format)\n");
-	ZLog::Print("-m, --prov\t\tPath to mobile provisioning profile.\n");
+	ZLog::Print("-m, --prov\t\tPath to mobile provisioning profile. Use -m multiple times for extensions.\n");
+	ZLog::Print("    --prov_for\t\t<bundle id>=<profile>: sign exactly this bundle with this profile. Repeatable.\n");
 	ZLog::Print("-c, --cert\t\tPath to certificate file. (PEM or DER format)\n");
 	ZLog::Print("-a, --adhoc\t\tPerform ad-hoc signature only.\n");
 	ZLog::Print("-d, --debug\t\tGenerate debug output files. (.zsign_debug folder)\n");
@@ -134,6 +157,7 @@ int usage()
 	ZLog::Print("-n, --bundle_name\tNew bundle name to change.\n");
 	ZLog::Print("-r, --bundle_version\tNew bundle version to change.\n");
 	ZLog::Print("-e, --entitlements\tNew entitlements to change.\n");
+	ZLog::Print("    --entitlements_for\t<bundle id>=<plist>: entitlements for a bundle given with --prov_for. Repeatable.\n");
 	ZLog::Print("-I, --icon\t\tPath to new app icon to replace the primary icon. (PNG format)\n");
 	ZLog::Print("-z, --zip_level\t\tCompressed level when output the ipa file. (0-9)\n");
 	ZLog::Print("-l, --dylib\t\tPath to inject dylib file. Use -l multiple time to inject multiple dylib files at once.\n");
@@ -183,6 +207,8 @@ int main(int argc, char* argv[])
 	string strPKeyFile;
 	string strProvFile;
 	vector<string> arrProvFiles;
+	map<string, string> mapBundleProvFiles;
+	map<string, string> mapBundleEntitleFiles;
 	string strPassword;
 	string strBundleId;
 	string strBundleVersion;
@@ -257,6 +283,16 @@ int main(int argc, char* argv[])
 			break;
 		case 't':
 			strTempFolder = ZFile::GetFullPath(optarg);
+			break;
+		case OPT_PROV_FOR:
+			if (!ParseBundleMapping(optarg, "--prov_for", mapBundleProvFiles)) {
+				return -1;
+			}
+			break;
+		case OPT_ENTITLEMENTS_FOR:
+			if (!ParseBundleMapping(optarg, "--entitlements_for", mapBundleEntitleFiles)) {
+				return -1;
+			}
 			break;
 		case '2':
 			// Kept for backward compatibility; SHA256-only is the default now.
@@ -420,9 +456,17 @@ int main(int argc, char* argv[])
 		}
 	}
 
+	for (const auto& item : mapBundleEntitleFiles) {
+		if (mapBundleProvFiles.find(item.first) == mapBundleProvFiles.end()) {
+			ZLog::ErrorV(">>> --entitlements_for %s needs a matching --prov_for.\n", item.first.c_str());
+			return -1;
+		}
+	}
+	bool bMultiProv = arrProvFiles.size() > 1 || !mapBundleProvFiles.empty();
+
 	//init
 	ZSignAsset zsa;
-	if (!zsa.Init(strCertFile, strPKeyFile, strProvFile, strEntitleFile, strPassword, bAdhoc, bSHA256Only, false)) {
+	if (!bMultiProv && !zsa.Init(strCertFile, strPKeyFile, strProvFile, strEntitleFile, strPassword, bAdhoc, bSHA256Only, false)) {
 		return -1;
 	}
 
@@ -455,7 +499,7 @@ int main(int argc, char* argv[])
 	bundle.m_bInjectExtensions = bInjectExtensions;
 
 	bool bRet;
-	if (arrProvFiles.size() > 1) {
+	if (bMultiProv) {
 		list<ZSignAsset> zsaList;
 		for (const string& provFile : arrProvFiles) {
 			zsaList.push_back(ZSignAsset());
@@ -463,6 +507,20 @@ int main(int argc, char* argv[])
 				ZLog::ErrorV(">>> Failed to init provision: %s\n", provFile.c_str());
 				zsaList.pop_back();
 			}
+		}
+		for (const auto& item : mapBundleProvFiles) {
+			auto itEntitle = mapBundleEntitleFiles.find(item.first);
+			const string& strBundleEntitleFile = (itEntitle != mapBundleEntitleFiles.end()) ? itEntitle->second : strEntitleFile;
+			zsaList.push_back(ZSignAsset());
+			if (!zsaList.back().Init(strCertFile, strPKeyFile, item.second, strBundleEntitleFile, strPassword, bAdhoc, bSHA256Only, false)) {
+				ZLog::ErrorV(">>> Failed to init provision for %s: %s\n", item.first.c_str(), item.second.c_str());
+				return -1;
+			}
+			zsaList.back().m_strBundleId = item.first;
+		}
+		if (zsaList.empty()) {
+			ZLog::Error(">>> No usable provisioning profile!\n");
+			return -1;
 		}
 		bRet = bundle.SignFolder(&zsaList, strFolder, strBundleId, strBundleVersion, strDisplayName, arrDylibFiles, arrRemoveDylibNames, bForce, bWeakInject, bEnableCache, bRemoveProvision);
 	} else {

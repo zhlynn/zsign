@@ -411,16 +411,32 @@ bool ZBundle::SignNode(jvalue& jvNode)
 		auto endsWith = [](const string& str, const string& suffix) {
 			return str.size() >= suffix.size() && 0 == str.compare(str.size()-suffix.size(), suffix.size(), suffix);
 		};
-		for (auto it = m_pSignAssets->rbegin(); it != m_pSignAssets->rend(); ++it) {
-			m_pSignAsset = &(*it);
-			if (endsWith(m_pSignAsset->m_strApplicationId, strBundleId)) {
-				if (!ZFile::WriteFileV(m_pSignAsset->m_strProvData, "%s/%s/embedded.mobileprovision", m_strAppFolder.c_str(), strFolder.c_str())) {
-					ZLog::ErrorV(">>> Can't write embedded.mobileprovision!\n");
-					return false;
-				}
-				bForceSign = true;
+		// A profile bound with --prov_for wins; otherwise the App ID must end with the bundle ID.
+		ZSignAsset* pMatched = NULL;
+		for (auto it = m_pSignAssets->begin(); it != m_pSignAssets->end(); ++it) {
+			if (it->m_strBundleId == strBundleId) {
+				pMatched = &(*it);
 				break;
 			}
+		}
+		for (auto it = m_pSignAssets->rbegin(); NULL == pMatched && it != m_pSignAssets->rend(); ++it) {
+			if (it->m_strBundleId.empty() && endsWith(it->m_strApplicationId, strBundleId)) {
+				pMatched = &(*it);
+			}
+		}
+		if (NULL != pMatched) {
+			m_pSignAsset = pMatched;
+			if (!ZFile::WriteFileV(m_pSignAsset->m_strProvData, "%s/%s/embedded.mobileprovision", m_strAppFolder.c_str(), strFolder.c_str())) {
+				ZLog::ErrorV(">>> Can't write embedded.mobileprovision!\n");
+				return false;
+			}
+			bForceSign = true;
+		} else {
+			m_pSignAsset = &m_pSignAssets->front();
+		}
+		bool bNeedsProfile = ("/" == strFolder || ZFile::IsPathSuffix(strFolder, ".app") || ZFile::IsPathSuffix(strFolder, ".appex"));
+		if (NULL == pMatched && bNeedsProfile) {
+			ZLog::WarnV(">>> No provisioning profile matches %s, signing it with %s\n", strBundleId.c_str(), m_pSignAsset->m_strApplicationId.c_str());
 		}
 	}
 
